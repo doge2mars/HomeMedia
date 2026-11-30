@@ -794,37 +794,7 @@ func parseM3UReader(r io.Reader) ([]Channel, error) {
 // ---- 服务端 m3u8 代理 + 去广告 ----
 // GET /api/proxy/m3u8?url=<m3u8地址> ：取回、重写相对地址为经本代理的绝对地址、剔广告分片
 // GET /api/proxy/segment?url=<分片地址> ：透传分片（供重写后的地址回指）
-var adKeywords = []string{"sponsor", "/ad/", "/ads/", "advert", "advertisement", "/adjump", "redtraffic"}
-
-func filterAdsFromM3U8(content string) string {
-	lines := strings.Split(content, "\n")
-	var out []string
-	for i := 0; i < len(lines); i++ {
-		line := lines[i]
-		if strings.Contains(line, "#EXT-X-DISCONTINUITY") {
-			continue
-		}
-		if strings.Contains(line, "#AD") {
-			continue
-		}
-		if strings.Contains(line, "#EXTINF:") && i+1 < len(lines) {
-			next := strings.ToLower(lines[i+1])
-			hit := false
-			for _, kw := range adKeywords {
-				if strings.Contains(next, kw) {
-					hit = true
-					break
-				}
-			}
-			if hit {
-				i++
-				continue
-			}
-		}
-		out = append(out, line)
-	}
-	return strings.Join(out, "\n")
-}
+// filterAdsFromM3U8 与 TS 探针去广告逻辑位于 m3u8_ad.go。
 
 func rewriteM3U8(content, base string) string {
 	return rewriteM3U8WithMode(content, base, false)
@@ -999,7 +969,8 @@ func handleProxyM3U8(w http.ResponseWriter, r *http.Request) {
 		finalURL = resp.Request.URL.String()
 	}
 	if strings.Contains(ct, "mpegurl") || strings.Contains(finalURL, ".m3u8") || strings.Contains(string(body), "#EXTM3U") {
-		out := rewriteM3U8WithMode(filterAdsFromM3U8(string(body)), finalURL, isLive)
+		cleaned := filterAdsFromM3U8WithProbe(r.Context(), string(body), finalURL, isLive)
+		out := rewriteM3U8WithMode(cleaned, finalURL, isLive)
 		if !isLive && strings.Contains(out, "#EXT-X-ENDLIST") {
 			cacheSet("m3u8:"+raw, out, 5*time.Minute)
 		}
