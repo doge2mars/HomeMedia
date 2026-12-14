@@ -270,3 +270,38 @@ func TestFilterAdsWithProbe_CrossPathAndLiveBypass(t *testing.T) {
 		t.Fatalf("live stream should not strip blocks via VOD probe")
 	}
 }
+
+func TestFilterAdsWithProbe_TimeoutFallback25FPS(t *testing.T) {
+	// 模拟上游 TS 探针全部返回 504（等效超时失败），验证 25fps 正片 + 30fps 短广告仍能被纯文本兜底剔除
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusGatewayTimeout)
+	}))
+	defer srv.Close()
+
+	var lines []string
+	lines = append(lines, "#EXTM3U", "#EXT-X-TARGETDURATION:8")
+	for i := 0; i < 25; i++ {
+		lines = append(lines, "#EXTINF:4.000,", fmt.Sprintf("main_0_%d.ts", i))
+	}
+	lines = append(lines, "#EXT-X-DISCONTINUITY")
+	lines = append(lines, "#EXTINF:4.866667,", "ad_0.ts")
+	lines = append(lines, "#EXTINF:3.333333,", "ad_1.ts")
+	lines = append(lines, "#EXTINF:5.600000,", "ad_2.ts")
+	lines = append(lines, "#EXTINF:2.866667,", "ad_3.ts")
+	lines = append(lines, "#EXTINF:2.966667,", "ad_4.ts")
+	lines = append(lines, "#EXT-X-DISCONTINUITY")
+	for i := 0; i < 30; i++ {
+		lines = append(lines, "#EXTINF:3.920,", fmt.Sprintf("main_1_%d.ts", i))
+	}
+	lines = append(lines, "#EXT-X-ENDLIST")
+
+	out := filterAdsFromM3U8WithProbe(context.Background(), strings.Join(lines, "\n"), srv.URL+"/2000k/hls/mixed.m3u8", false)
+	for i := 0; i < 5; i++ {
+		if strings.Contains(out, fmt.Sprintf("ad_%d.ts", i)) {
+			t.Fatalf("expected ad_%d.ts stripped via 25fps fallback even when probe fails", i)
+		}
+	}
+	if !strings.Contains(out, "main_0_0.ts") || !strings.Contains(out, "main_1_29.ts") {
+		t.Fatalf("expected main segments preserved")
+	}
+}

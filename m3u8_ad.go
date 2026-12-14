@@ -36,7 +36,7 @@ type tsSig struct {
 }
 
 var adProbeClient = &http.Client{
-	Timeout: 2 * time.Second,
+	Timeout: 4 * time.Second,
 }
 
 func isKeywordAdURI(rawURI string) bool {
@@ -211,6 +211,21 @@ func is25FPSBlock(b m3u8Block) bool {
 	return true
 }
 
+
+func isClearlyNon25FPSAd(b m3u8Block) bool {
+	if len(b.segs) == 0 || len(b.segs) > 10 || b.totalDur <= 0 || b.totalDur > 45.0 {
+		return false
+	}
+	non25 := 0
+	for _, s := range b.segs {
+		ticks := s.dur * 25.0
+		if math.Abs(ticks-math.Round(ticks)) > 0.08 {
+			non25++
+		}
+	}
+	return non25 >= 2 || (len(b.segs) == 1 && non25 == 1)
+}
+
 func selectSuspectBlocks(blocks []m3u8Block, baseURL string) (refIdx int, suspects []int) {
 	if len(blocks) < 2 {
 		return -1, nil
@@ -289,7 +304,7 @@ func filterAdsFromM3U8WithProbe(ctx context.Context, content, baseURL string, is
 		return renderM3U8Blocks(header, blocks, footer)
 	}
 
-	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 
 	// 并发探测基准块和所有可疑短块的首个分片
@@ -319,6 +334,7 @@ func filterAdsFromM3U8WithProbe(ctx context.Context, content, baseURL string, is
 
 	refSig := sigs[refIdx]
 	refHost, refDir := blockHostAndDir(blocks[refIdx], baseURL)
+	refStrict25 := len(blocks[refIdx].segs) >= 20 && is25FPSBlock(blocks[refIdx])
 	drop := make(map[int]bool, len(suspects))
 	for _, idx := range suspects {
 		b := blocks[idx]
@@ -341,7 +357,12 @@ func filterAdsFromM3U8WithProbe(ctx context.Context, content, baseURL string, is
 			}
 			if refSig.FPS > 0 && candSig.FPS > 0 && math.Abs(refSig.FPS-candSig.FPS) > 1.5 {
 				drop[idx] = true
+				continue
 			}
+		}
+		// 3) 纯文本异帧率兜底：若基准正片严格符合 25fps，探针超时时仍剔除 30fps 刻度短广告块
+		if refStrict25 && isClearlyNon25FPSAd(b) {
+			drop[idx] = true
 		}
 	}
 
